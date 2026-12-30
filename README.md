@@ -35,9 +35,9 @@ The paper's G1 experiments use **40 flat-ground LaFAN motion sequences and onlin
 | Robot configuration | [g1_29dof.yaml](pbfm/configs/robots/g1_29dof.yaml) | [rp1_24dof.yaml](pbfm/configs/robots/rp1_24dof.yaml) |
 | Depth stack, K × H × W | 8 × 18 × 32 | 8 × 18 × 36 |
 | Reference motions | G1-retargeted LaFAN | RP1-retargeted motions, supplied separately |
-| Validation scope | Platform used in the paper; current integration also smoke-tested | GPU rollout/reset, eight-rank training, three inference entry points and ONNX parity; long-run training and hardware validation pending |
+| Validation scope | Platform used in the paper; current integration also smoke-tested | Full V9.3 training, tracking/goal/reward inference, ONNX parity, and real-robot deployment (motion playback & PICO teleop) |
 
-G1 and RP1 weights and joint trajectories are **not interchangeable**. The RP1 integration uses assets and calibration from `zerojuhao/roboparty_train`; it does not reproduce the Newton backend or directly load that repository's trained policies. See [RP1 provenance and backend differences](pbfm/data/robots/rp1/SOURCE.txt).
+G1 and RP1 weights and joint trajectories are **not interchangeable**. RP1 uses `Roboparty/rp1_description` assets and calibrated V9.3 motor/depth/reward settings; it does not reproduce the Newton backend or directly load legacy Newton policies. See [RP1 provenance and backend differences](pbfm/data/robots/rp1/SOURCE.txt).
 
 ## Installation
 

@@ -58,6 +58,7 @@ class RobotCentricGridPatternCfg:
     y_min: float = -0.6
     y_max: float = 0.6
     resolution: float = 0.1
+    ray_start_z: float = 0.0
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -78,7 +79,12 @@ class RobotCentricGridPatternCfg:
         y = torch.linspace(self.y_min, self.y_max, ny, device=device, dtype=torch.float32)
         grid_x, grid_y = torch.meshgrid(x, y, indexing="ij")
         offsets = torch.stack(
-            (grid_x.reshape(-1), grid_y.reshape(-1), torch.zeros(nx * ny, device=device)), dim=-1
+            (
+                grid_x.reshape(-1),
+                grid_y.reshape(-1),
+                torch.full((nx * ny,), float(self.ray_start_z), device=device, dtype=torch.float32),
+            ),
+            dim=-1,
         )
         directions = torch.zeros_like(offsets)
         directions[:, 2] = -1.0

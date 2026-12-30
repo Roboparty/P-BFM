@@ -35,9 +35,9 @@ P-BFM 将**动作参考、目标身体状态与奖励函数**映射到共享的�
 | 机器人配置 | [g1_29dof.yaml](pbfm/configs/robots/g1_29dof.yaml) | [rp1_24dof.yaml](pbfm/configs/robots/rp1_24dof.yaml) |
 | 深度历史，K × H × W | 8 × 18 × 32 | 8 × 18 × 36 |
 | 参考动作 | G1 重定向 LaFAN | RP1 重定向动作，需单独提供 |
-| 验证范围 | 论文实验平台；当前接入版也已短测 | GPU rollout/reset、8卡训练、三种推理入口与ONNX一致性通过；长期训练和实机待验证 |
+| 验证范围 | 论文实验平台；当前接入版也已短测 | 已完成 V9.3 完整训练、三种推理入口、ONNX 一致性及实机部署验证（动作回放与 PICO 遥操作） |
 
-G1 与 RP1 的权重、关节轨迹**不能混用**。RP1 的资产和控制标定来自 `zerojuhao/roboparty_train`，但本仓库不复现其 Newton 后端，也不能直接加载原仓库的训练权重。详见 [RP1 来源与后端差异](pbfm/data/robots/rp1/SOURCE.txt)。
+G1 与 RP1 的权重、关节轨迹**不能混用**。RP1 使用 `Roboparty/rp1_description` 资产与标定后的 V9.3 电机/深度/奖励配置，不复现 Newton 后端，也不能直接加载旧版 Newton 权重。详见 [RP1 来源与后端差异](pbfm/data/robots/rp1/SOURCE.txt)。
 
 ## 安装
 

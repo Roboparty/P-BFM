@@ -125,6 +125,8 @@ class FBcprAuxAgentTrainConfig(BaseConfig):
     lr_aux_critic: float = 1e-4
     reg_coeff_aux: float = 1.0
     aux_critic_pessimism_penalty: float = 0.5
+    # Optional Huber threshold on aux TD residuals (0.0 keeps exact MSE).
+    aux_critic_huber_delta: float = pydantic.Field(default=0.0, ge=0.0)
     # Zero retains the continuously adapting reward normalizer.
     aux_reward_normalizer_freeze_global_steps: int = 0
     lr_heading_critic: float = 1e-4
@@ -136,6 +138,13 @@ class FBcprAuxAgentTrainConfig(BaseConfig):
     reg_coeff_velocity: float = 0.002
     velocity_error_scale_mps: float = pydantic.Field(default=0.5, gt=0)
     velocity_estimator_loss_coef: float = pydantic.Field(default=1.0, gt=0)
+
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.aux_critic_huber_delta == 0.0:
+            data.pop("aux_critic_huber_delta", None)
+        return data
 
 
 class FBcprAuxAgentConfig(BaseConfig):

@@ -175,7 +175,8 @@ def make_ufo_v0_generator_cfg(mode: TerrainMode, config: Any) -> TerrainGenerato
     """Create collision terrain and spawn origins from one MJLab generator."""
     mode = normalize_terrain_mode(mode)
     if mode == "training_mix":
-        return make_training_mix_generator_cfg()
+        step_height = tuple(float(x) for x in _get(config, "stairs.step_height_range", TRAINING_STAIR_STEP_HEIGHT_RANGE))
+        return make_training_mix_generator_cfg(stair_step_height_range=step_height)
     selected = terrain_component_names(mode)
     weights = _terrain_mix(config)
     if mode != "mixed":
@@ -302,7 +303,10 @@ def make_ufo_v0_generator_cfg(mode: TerrainMode, config: Any) -> TerrainGenerato
     )
 
 
-def make_training_mix_generator_cfg() -> TerrainGeneratorCfg:
+def make_training_mix_generator_cfg(
+    *,
+    stair_step_height_range: tuple[float, float] = TRAINING_STAIR_STEP_HEIGHT_RANGE,
+) -> TerrainGeneratorCfg:
     """Build 5 m tiles with a 0.5 m z=0 flat border on every side."""
     return TerrainGeneratorCfg(
         seed=0,
@@ -330,14 +334,14 @@ def make_training_mix_generator_cfg() -> TerrainGeneratorCfg:
             ),
             "low_stairs_up": BoxPyramidStairsTerrainCfg(
                 proportion=TRAINING_TERRAIN_PROPORTIONS["low_stairs_up"],
-                step_height_range=TRAINING_STAIR_STEP_HEIGHT_RANGE,
+                step_height_range=stair_step_height_range,
                 step_width=TRAINING_STAIR_STEP_WIDTH,
                 platform_width=TRAINING_STAIR_PLATFORM_WIDTH,
                 border_width=TRAINING_TILE_FLAT_BORDER_WIDTH,
             ),
             "low_stairs_down": BoxInvertedPyramidStairsTerrainCfg(
                 proportion=TRAINING_TERRAIN_PROPORTIONS["low_stairs_down"],
-                step_height_range=TRAINING_STAIR_STEP_HEIGHT_RANGE,
+                step_height_range=stair_step_height_range,
                 step_width=TRAINING_STAIR_STEP_WIDTH,
                 platform_width=TRAINING_STAIR_PLATFORM_WIDTH,
                 border_width=TRAINING_TILE_FLAT_BORDER_WIDTH,

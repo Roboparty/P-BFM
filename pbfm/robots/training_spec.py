@@ -54,7 +54,7 @@ class RobotTrainingSpec:
     robot: RobotSpec
     hydra_robot: str
     hydra_overrides: list[str]
-    action_scale: float
+    action_scale: float | dict[str, float]
     action_clip_value: float
     normalize_action_to: float
     init_state: dict[str, list[float]]
@@ -87,7 +87,7 @@ class RobotTrainingSpec:
                 "hands": list(robot.hands),
                 "joint_ranges": dict(robot.joint_ranges),
             },
-            "action_scale": self.action_scale,
+            "action_scale": dict(self.action_scale) if isinstance(self.action_scale, dict) else float(self.action_scale),
             "action_clip_value": self.action_clip_value,
             "normalize_action_to": self.normalize_action_to,
             "init_state": self.init_state,
@@ -157,7 +157,7 @@ def load_robot_training_spec(config_path: str | Path, *, saved: dict[str, Any] |
                 "semantics": {key: saved[key] for key in (
                     "contact_bodies", "undesired_contact_bodies", "torso_name",
                     "left_ankle_dof_names", "right_ankle_dof_names")},
-                **{key: saved[key] for key in ("camera", "foot_geometry", "aux_rewards_scaling", "depth_profile") if key in saved},
+                **{key: saved[key] for key in ("camera", "foot_geometry", "aux_rewards_scaling", "depth_profile", "agent_overrides") if key in saved},
             }
             config["training"]["control"].update(
                 effort_limit=saved["effort_limits"], velocity_limit=saved["velocity_limits"])
@@ -238,12 +238,44 @@ def load_robot_training_spec(config_path: str | Path, *, saved: dict[str, Any] |
         if not weights or any(not math.isfinite(float(w)) or float(w) > 0 for w in weights.values()):
             raise ValueError("training.aux_rewards_scaling requires finite nonpositive penalty weights")
 
+    raw_action_scale = control.get("action_scale")
+    if isinstance(raw_action_scale, dict):
+        action_scale_map = {str(k): float(v) for k, v in raw_action_scale.items()}
+        missing_scale = [joint for joint in control_joints if joint not in action_scale_map]
+        extra_scale = [joint for joint in action_scale_map if joint not in set(control_joints)]
+        if missing_scale or extra_scale:
+            raise ValueError(
+                f"training.control.action_scale mapping must match control_joints exactly: "
+                f"missing={missing_scale}, extra={extra_scale}"
+            )
+        for joint, val in action_scale_map.items():
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"training.control.action_scale[{joint!r}] must be finite and > 0, got {val}")
+        parsed_action_scale: float | dict[str, float] = {joint: action_scale_map[joint] for joint in control_joints}
+    else:
+        scalar_scale = _required_float(control, "action_scale", context="training.control")
+        if not math.isfinite(scalar_scale) or scalar_scale <= 0.0:
+            raise ValueError(f"training.control.action_scale must be finite and > 0, got {scalar_scale}")
+        parsed_action_scale = scalar_scale
+
+    if "agent_overrides" in training:
+        agent_overrides = _required_mapping(training, "agent_overrides", context="training")
+        allowed_agent_override_keys = {
+            "lr_discriminator",
+            "aux_critic_huber_delta",
+            "aux_reward_normalizer_freeze_global_steps",
+            "norm_aux_reward",
+        }
+        unknown_agent_keys = set(agent_overrides) - allowed_agent_override_keys
+        if unknown_agent_keys:
+            raise ValueError(f"Unsupported training.agent_overrides keys: {sorted(unknown_agent_keys)}")
+
     return RobotTrainingSpec(
         config_path=path,
         robot=robot,
         hydra_robot=str(training["hydra_robot"]),
         hydra_overrides=[str(item) for item in training.get("hydra_overrides", [])],
-        action_scale=_required_float(control, "action_scale", context="training.control"),
+        action_scale=parsed_action_scale,
         action_clip_value=_required_float(control, "action_clip_value", context="training.control"),
         normalize_action_to=_required_float(control, "normalize_action_to", context="training.control"),
         init_state={
@@ -266,7 +298,7 @@ def load_robot_training_spec(config_path: str | Path, *, saved: dict[str, Any] |
         right_ankle_dof_names=right_ankle_dof_names,
         robot_options={
             **({"action_rescale": bool(control["action_rescale"])} if "action_rescale" in control else {}),
-            **{key: training[key] for key in ("camera", "foot_geometry", "aux_rewards_scaling", "depth_profile") if key in training},
+            **{key: training[key] for key in ("camera", "foot_geometry", "aux_rewards_scaling", "depth_profile", "agent_overrides") if key in training},
         },
     )
 

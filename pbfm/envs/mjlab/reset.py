@@ -564,7 +564,9 @@ def _place_reset_on_local_ground(
     )
     self.robot.write_root_state_to_sim(provisional_wxyz, env_ids=env_ids)
     self.robot.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=self._joint_ids, env_ids=env_ids)
-    self.mjlab_env.scene.write_data_to_sim()
+    from .actuators import RP1Actuator
+    if not any(isinstance(a, RP1Actuator) for a in self.robot.actuators):
+        self.mjlab_env.scene.write_data_to_sim()
     self.mjlab_env.sim.forward()
     self.mjlab_env.sim.sense()
 

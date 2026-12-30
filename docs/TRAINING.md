@@ -45,24 +45,30 @@ It does **not** reuse G1's physical reward or DR preset:
 
 | Setting | RP1 |
 | --- | --- |
-| Depth | 8 × 18 × 36; normalization over 0.1–2.5 m; its own camera mount and image noise |
-| Aux rewards | Nine terms selected by the RP1 YAML |
-| PD gain randomization | 0.7–1.3 × nominal, at reset |
-| Link mass/inertia | 0.8–1.2 × nominal, at startup |
-| Torso COM | ±3 cm per axis, at startup |
-| Sliding friction | 0.3–1.7, at startup |
-| Motor delay | 0/1/2 physics ticks (0/5/10 ms), shared per episode |
-| Torque noise | ±10% peak torque, before motor-envelope clipping |
-| Push | Every 1–3 s; overwrite XY/angular velocity within ±1 m/s and ±1 rad/s respectively, vertical velocity zero |
-| Camera installation DR | ±2 cm and ±[3,10,3]° roll/pitch/yaw, at startup |
-| Forced lying reset | Disabled |
+| Depth | 8 × 18 × 36 (`rp1_crop_opt_8f_noise`); crop `(10, 8, 14, 14)` from 36 × 64, normalization over 0.1–2.5 m, 60° downward pitch, D435i pre-blur noise + 3×3 σ=1 Gaussian blur, delay `(0, 0)` |
+| Control | Per-joint `action_scale` (`0.10–0.50`), `action_clip_value = normalize_action_to = 5.0`, calibrated `RP1_24DOF_CFG` Kp/Kd/armature/torque-speed envelope, relaxed elbows `±0.35 rad` |
+| Aux rewards | Eleven soft / quiet-landing terms selected by `rp1_24dof.yaml` (including `penalty_feet_ori`, `penalty_action_rate`, `penalty_torques`, `joint_acc_l2`, `joint_vel_l2`, `sound_suppression_acc_per_foot`) |
+| Agent overrides | `lr_discriminator = 1e-6`, Winsorized EMA aux normalizer (`min_std = 3.0`, `stat_clip = 30.0`), Aux Critic Huber TD loss (`delta = 15.0`) |
+| PD gain randomization | 0.75–1.25 × nominal, at reset |
+| Link mass/inertia | 0.9–1.1 × nominal, at startup |
+| Torso COM | ±2 cm per axis, at startup |
+| Sliding friction | 0.5–1.25, at startup |
+| Motor delay | 0/1/2 physics ticks (0/5/10 ms), shared per episode, delay buffer prefilled on reset; torque RFI disabled |
+| Push | Additive velocity push within ±0.5 m/s XY and ±0.5 rad/s angular |
+| Camera installation DR | ±1 cm and ±[2, 3, 2]° roll/pitch/yaw, resampled at reset |
+| Forced lying reset | Enabled (`lie_down_init_prob = 0.3`) |
+| Terrain overrides | Stairs `0.05–0.20 m`, `adaptive_lift_footprint_radius = 0.35 m`, `terrain_priv.ray_start_z = 3.0 m` (applied via RP1 Hydra overrides; G1 terrain defaults remain unchanged) |
 
-The nine Aux terms are action rate, contact-gated foot vertical motion, joint
-acceleration, joint velocity, joint limits, body impact, slippage, ankle roll
-and stumble. Their weights are defined in
-[`rp1_24dof.yaml`](../pbfm/configs/robots/rp1_24dof.yaml), not inferred from a
-checkpoint name. Details of contact calculations, image processing and the pinned
-source are in [RP1 provenance](../pbfm/data/robots/rp1/SOURCE.txt).
+RP1 defaults to the `rp1_crop_opt_8f_noise` depth profile (real-robot D435i noise model).
+`rp1_crop_opt_8f` (clean variant), `rp1_blur_mount`, and `rp1_pufo` remain available
+for compatibility with earlier checkpoints. A profile change requires a fresh
+training directory; it must not silently change an existing checkpoint's
+observation contract.
+
+The eleven Aux terms and RP1-only `agent_overrides` are defined in
+[`rp1_24dof.yaml`](../pbfm/configs/robots/rp1_24dof.yaml), leaving G1's default
+configuration completely untouched. Details of contact calculations, image
+processing and asset provenance are in [RP1 provenance](../pbfm/data/robots/rp1/SOURCE.txt).
 
 This is RP1 training within PBFM/MJLab, not a reproduction of the source Newton
 networks, dataset or physics. Original Newton RP1 weights are not directly loadable.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import os
@@ -199,9 +200,16 @@ def build_ufo_mjlab_config(
             spec = load_robot_training_spec(resolved_robot)
             if spec.robot.name != "g1_29dof" and data_path is None:
                 raise ValueError("RP1 requires explicit RP1-retargeted --data-path or --data-manifest; G1 motions cannot be reused")
-            env.update(mjcf_path=spec.robot.xml_path,
+            calibration = spec
+            run_config = Path(work_dir).expanduser() / "config.json"
+            if (spec.robot.name == "rp1_24dof" and run_config.is_file()
+                    and (run_config.parent / "checkpoint" / "train_status.json").is_file()):
+                # Resume under the motor calibration saved with this run.
+                saved_robot = json.loads(run_config.read_text())["env"]["robot_training"]
+                calibration = load_robot_training_spec(resolved_robot, saved=saved_robot)
+            env.update(mjcf_path=calibration.robot.xml_path,
                        robot_config_path=str(spec.config_path),
-                       robot_training=spec.to_env_dict())
+                       robot_training=calibration.to_env_dict())
             weights = spec.robot_options.get("aux_rewards_scaling")
             robot_agent = agent_cfg.model_dump()
             if weights is not None:
@@ -215,15 +223,34 @@ def build_ufo_mjlab_config(
                 depth = depth_config_for_profile(profile)
                 env["direct_depth_profile"] = profile
                 actor = robot_agent["model"]["archi"]["actor"]
-                actor.update(depth_processing_profile=profile, depth_height=depth.output_height,
-                             depth_width=depth.output_width)
+                actor.update(depth_processing_profile=profile, depth_channels=depth.num_output_frames,
+                             depth_height=depth.output_height, depth_width=depth.output_width)
+            agent_overrides = spec.robot_options.get("agent_overrides")
+            if isinstance(agent_overrides, dict):
+                if "lr_discriminator" in agent_overrides:
+                    robot_agent["train"]["lr_discriminator"] = float(agent_overrides["lr_discriminator"])
+                if "aux_critic_huber_delta" in agent_overrides:
+                    robot_agent["train"]["aux_critic_huber_delta"] = float(agent_overrides["aux_critic_huber_delta"])
+                if (
+                    "aux_reward_normalizer_freeze_global_steps" in agent_overrides
+                    and aux_reward_normalizer_freeze_global_steps is None
+                ):
+                    robot_agent["train"]["aux_reward_normalizer_freeze_global_steps"] = int(
+                        agent_overrides["aux_reward_normalizer_freeze_global_steps"]
+                    )
+                norm_override = agent_overrides.get("norm_aux_reward")
+                if isinstance(norm_override, dict):
+                    robot_agent["model"]["norm_aux_reward"].update(
+                        {str(k): float(v) for k, v in norm_override.items()}
+                    )
             agent_cfg = type(agent_cfg).model_validate(robot_agent)
             overrides.update({
                 "robot": spec.hydra_robot,
-                "robot.control.action_scale": str(spec.action_scale),
                 "robot.control.action_clip_value": str(spec.action_clip_value),
                 "robot.control.normalize_action_to": str(spec.normalize_action_to),
             })
+            if not isinstance(spec.action_scale, dict):
+                overrides["robot.control.action_scale"] = str(spec.action_scale)
             overrides.update(value.split("=", 1) for value in spec.hydra_overrides)
             metadata = OmegaConf.load(spec.config_path).get("metadata") or {}
             if metadata.get("review_status") == "draft":
@@ -241,6 +268,8 @@ def build_ufo_mjlab_config(
             "rewards.reward_scales.penalty_action_rate": "-0.1",
         })
     hydra_overrides = dict(value.split("=", 1) for value in env["hydra_overrides"])
+    if isinstance(env.get("robot_training", {}).get("action_scale"), dict):
+        hydra_overrides.pop("robot.control.action_scale", None)
     hydra_overrides.update(overrides)
     env["hydra_overrides"] = [f"{key}={value}" for key, value in hydra_overrides.items()]
 

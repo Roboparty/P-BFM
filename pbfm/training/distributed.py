@@ -153,6 +153,8 @@ def agent_optimizers(agent: Any) -> list[torch.optim.Optimizer]:
         "critic_optimizer",
         "discriminator_optimizer",
         "aux_critic_optimizer",
+        "heading_critic_optimizer",
+        "velocity_critic_optimizer",
     ]
     return [getattr(agent, name) for name in names if hasattr(agent, name)]
 

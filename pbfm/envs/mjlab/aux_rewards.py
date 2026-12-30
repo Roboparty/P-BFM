@@ -180,7 +180,7 @@ def feet_at_plane_penalty(
 def _compute_reward(self, *, pre_body_vel: torch.Tensor | None = None) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
     aux: dict[str, torch.Tensor] = {}
     contact = self.contact_forces
-    foot_contact = contact[:, self.feet_indices, 2] > 1.0
+    foot_contact = contact[:, self.feet_indices, 2].abs() > 1.0
     aux["penalty_torques"] = torch.sum(torch.square(self.torques), dim=1)
     aux["penalty_action_rate"] = torch.sum(torch.square(self.last_actions - self.actions), dim=1)
     if "joint_vel_l2" in self.reward_scales:

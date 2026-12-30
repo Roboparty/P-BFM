@@ -138,21 +138,34 @@ _STAIR_DIAGNOSTIC_JOINTS = (
 )
 
 
+def _foot_toe_heel_geometry(core) -> tuple[list[float], list[float], float]:
+    """Return (toe_center_local, heel_center_local, radius) from robot foot_geometry or G1 defaults."""
+    foot_geom = core.config.robot.get("foot_geometry", None)
+    bounds = foot_geom.get("volume_bounds", None) if foot_geom is not None else None
+    if bounds is not None and len(bounds) == 3:
+        x_min, x_max = float(bounds[0][0]), float(bounds[0][1])
+        z_min, z_max = float(bounds[2][0]), float(bounds[2][1])
+        radius = max(0.5 * (z_max - z_min), 0.0)
+        z_center = 0.5 * (z_min + z_max)
+        return [x_max - radius, 0.0, z_center], [x_min + radius, 0.0, z_center], radius
+    # Default G1 foot collision capsules end at x=0.132 / -0.054, z=-0.025 with radius 0.01 m.
+    return [0.132, 0.0, -0.025], [-0.054, 0.0, -0.025], 0.01
+
+
 def _stair_mechanics_frame(core, *, step: int, raw_action: torch.Tensor, info: dict[str, Any]) -> dict[str, Any]:
     """Capture inference-only swing, contact, action, and actuator diagnostics."""
     foot_indices = core.feet_indices
     foot_pos = core.body_pos[0, foot_indices]
     foot_rot = core.body_rot[0, foot_indices]
-    # The G1 foot collision capsules end at x=0.132, z=-0.025 with radius 0.01 m.
-    # Transform the capsule endpoint, then subtract the rotation-invariant sphere radius.
-    toe_center_local = torch.tensor([0.132, 0.0, -0.025], device=core.device).expand(2, -1)
-    heel_center_local = torch.tensor([-0.054, 0.0, -0.025], device=core.device).expand(2, -1)
+    toe_local, heel_local, foot_radius = _foot_toe_heel_geometry(core)
+    toe_center_local = torch.tensor(toe_local, device=core.device, dtype=foot_pos.dtype).expand(2, -1)
+    heel_center_local = torch.tensor(heel_local, device=core.device, dtype=foot_pos.dtype).expand(2, -1)
     toe = foot_pos + my_quat_rotate(foot_rot, toe_center_local)
     heel = foot_pos + my_quat_rotate(foot_rot, heel_center_local)
     toe = toe.clone()
     heel = heel.clone()
-    toe[:, 2] -= 0.01
-    heel[:, 2] -= 0.01
+    toe[:, 2] -= foot_radius
+    heel[:, 2] -= foot_radius
 
     if hasattr(core, "contact_force_history"):
         force_history = core.contact_force_history[0, foot_indices]
@@ -1304,7 +1317,7 @@ def parse_args() -> argparse.Namespace:
                         help="auto: walk/run tracking or explicit move-ego reward; valid: custom locomotion; invalid: no QV task.")
     parser.add_argument("--save-policy-inputs", action="store_true",
                         help="Save pre-action deployable inputs and aligned velocity predictions/truth for offline audits.")
-    parser.add_argument("--depth-profile", choices=("legacy_rp1", "optical_z_maxcrop18_reset_v2", "rp1_pufo"), default=None)
+    parser.add_argument("--depth-profile", choices=("legacy_rp1", "optical_z_maxcrop18_reset_v2", "rp1_pufo", "rp1_blur_mount", "rp1_crop_opt_8f", "rp1_crop_opt_8f_noise"), default=None)
     parser.add_argument("--allow-depth-contract-shift", action="store_true",
                         help="DIAGNOSTIC ONLY: run old weights with different depth semantics; not deployment validation.")
     parser.add_argument(

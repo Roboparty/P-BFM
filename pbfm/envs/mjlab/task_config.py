@@ -88,7 +88,10 @@ def _patch_humanoidverse_robot_config(config, robot_training: dict[str, Any] | N
     config.robot.init_state.default_joint_angles = dict(robot_training["default_joint_angles"])
     config.robot.control.stiffness = dict(robot_training["stiffness"])
     config.robot.control.damping = dict(robot_training["damping"])
-    config.robot.control.action_scale = float(robot_training["action_scale"])
+    raw_action_scale = robot_training["action_scale"]
+    config.robot.control.action_scale = (
+        dict(raw_action_scale) if isinstance(raw_action_scale, dict) else float(raw_action_scale)
+    )
     config.robot.control.action_clip_value = float(robot_training["action_clip_value"])
     config.robot.control.normalize_action_to = float(robot_training["normalize_action_to"])
     if "action_rescale" in robot_training:

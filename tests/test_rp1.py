@@ -47,16 +47,21 @@ def test_shared_algorithm_and_g1_defaults_unchanged(rp1):
     expected = baseline.agent.model_dump()
     expected.update(aux_rewards=list(spec.robot_options["aux_rewards_scaling"]),
                     aux_rewards_scaling=spec.robot_options["aux_rewards_scaling"])
-    expected["model"]["archi"]["actor"].update(depth_processing_profile="rp1_pufo", depth_width=36)
+    expected["model"]["archi"]["actor"].update(depth_processing_profile="rp1_crop_opt_8f_noise", depth_width=36)
+    expected["model"]["norm_aux_reward"].update(min_std=3.0, stat_clip=30.0)
+    expected["train"].update(lr_discriminator=1e-6, aux_critic_huber_delta=15.0,
+                             aux_reward_normalizer_freeze_global_steps=0)
     assert train.agent.model_dump() == expected
     assert len(spec.robot.control_joint_names) == 24
     assert len(spec.robot.body_names) == 25
     assert task.robot.control.action_rescale is False
-    assert spec.default_joint_angles["left_elbow_joint"] == -1.2
+    assert spec.default_joint_angles["left_elbow_joint"] == -0.35
+    assert spec.default_joint_angles["right_elbow_joint"] == 0.35
     assert task.robot.control.stiffness.left_knee_joint == 120
     depth = _direct_depth_config(task)
     assert depth.mount_body == "waist_yaw_link"
     assert depth.mount_pos == (.09175, .011, .3982)
+    assert spec.robot_options["camera"]["camera_frame_quat_wxyz"] == pytest.approx([0.8660254037844386, 0.0, 0.5, 0.0])
     assert (depth.num_output_frames, depth.output_height, depth.output_width) == (8,18,36)
 
 
@@ -85,23 +90,23 @@ def test_rp1_scene_and_all_actuators_compile(rp1):
     assert data.qpos[2] < 1.5
 
 
-def test_rp1_clips_absolute_pd_targets_not_raw_actions(rp1):
+def test_rp1_uses_unclipped_per_joint_pd_targets(rp1):
     from types import SimpleNamespace as NS
     spec, _, task = rp1
     cfg = make_mjlab_ufo_env_cfg(task, num_envs=2, seed=1,
         mjcf_path=spec.robot.xml_path, auto_reset=False, robot_training=spec.to_env_dict())
+    assert getattr(cfg.actions["actions"], "clip", None) is None
     names = spec.robot.control_joint_names
     default = torch.tensor(list(spec.default_joint_angles.values())).repeat(2, 1)
+    scales = torch.tensor([spec.action_scale[name] for name in names])
     robot = NS(find_joints_by_actuator_names=lambda _: (list(range(24)), names),
                data=NS(default_joint_pos=default))
     term = cfg.actions["actions"].build(NS(scene={"robot": robot}, num_envs=2, device="cpu"))
-    raw = torch.tensor([8., -8.])[:, None].expand(2, 24)
+    raw = torch.tensor([5., -5.])[:, None].expand(2, 24)
     term.process_actions(raw)
-    limits = torch.tensor([spec.robot.joint_ranges[name] for name in names])
-    expected = (default + .4 * raw).clamp(limits[:, 0], limits[:, 1])
+    expected = default + scales * raw
     torch.testing.assert_close(term._processed_actions, expected)
     torch.testing.assert_close(term.raw_action, raw)
-    assert (expected[0] == limits[:, 1]).any()  # Hard limits, not 90% reward limits.
 
 
 def test_motor_braking_and_no_load_speed():
@@ -228,7 +233,7 @@ def test_rp1_update_checkpoint_and_production_onnx(rp1,tmp_path):
     metadata=_export_policy_model(loaded._model,tmp_path/'export',rp1[0])
     assert metadata['output_action_dim'] == 24
     assert metadata['robot_name'] == 'rp1_24dof'
-    assert metadata['robot_calibration']['action_scale'] == .4
+    assert metadata['robot_calibration']['action_scale'] == rp1[0].action_scale
     assert metadata['depth_shape'] == [8,18,36]
     assert metadata['depth_input_contract']['normalization_range_m'] == [.1,2.5]
     assert metadata['verification']
@@ -236,36 +241,44 @@ def test_rp1_update_checkpoint_and_production_onnx(rp1,tmp_path):
 
 def test_rp1_rewards_and_dr_reach_actual_configs(rp1):
     spec, train, task = rp1
-    weights = dict(penalty_action_rate=-.2, sound_suppression_acc_per_foot=-.005,
-        joint_acc_l2=-1e-6, joint_vel_l2=-1e-3, limits_dof_pos=-10., penalty_body_impact=-1.,
-        penalty_slippage=-4., penalty_ankle_roll=-1., feet_stumble=-2.)
+    weights = dict(penalty_action_rate=-.2, penalty_torques=-3e-5, joint_acc_l2=-5e-7,
+        joint_vel_l2=-1e-3, sound_suppression_acc_per_foot=-1e-3, limits_dof_pos=-10.,
+        penalty_body_impact=-1., penalty_slippage=-4., penalty_ankle_roll=-1.,
+        feet_stumble=-2., penalty_feet_ori=-.8)
     assert train.agent.aux_rewards_scaling == task.rewards.reward_scales == weights
-    assert task.rewards.body_impact_static_gain == 0
+    assert task.rewards.body_impact_static_gain == 1.0
     assert task.rewards.reward_limit.soft_dof_pos_limit == .9
     assert task.robot.penalize_contacts_on == ['waist_yaw_link','hip','shoulder']
     dr = task.domain_rand
-    assert dr.kp_range == dr.kd_range == [.7,1.3]
-    assert dr.link_mass_range == [.8,1.2] and dr.friction_range == [.3,1.7]
-    assert dr.base_com_range.x == dr.base_com_range.y == dr.base_com_range.z == [-.03,.03]
-    assert dr.push_interval_s == [1,3] and dr.max_push_vel_xy == dr.max_push_ang_vel == 1.
-    assert not dr.randomize_default_dof_pos and not dr.randomize_ctrl_delay
-    assert not task.lie_down_init
+    assert dr.kp_range == dr.kd_range == [.75,1.25]
+    assert dr.link_mass_range == [.9,1.1] and dr.friction_range == [.5,1.25]
+    assert dr.base_com_range.x == dr.base_com_range.y == dr.base_com_range.z == [-.02,.02]
+    assert dr.max_push_vel_xy == dr.max_push_ang_vel == .5
+    assert dr.randomize_default_dof_pos and not dr.randomize_ctrl_delay
+    assert task.lie_down_init and task.lie_down_init_prob == pytest.approx(0.3)
+    assert list(task.terrain.stairs.step_height_range) == [0.05, 0.20]
+    assert task.terrain.reset.adaptive_lift_footprint_radius == pytest.approx(0.35)
+    assert task.terrain.terrain_priv.ray_start_z == pytest.approx(3.0)
     cfg = make_mjlab_ufo_env_cfg(task,num_envs=2,seed=1,mjcf_path=spec.robot.xml_path,
                                auto_reset=False,robot_training=spec.to_env_dict())
     motors = cfg.scene.entities['robot'].articulation.actuators
-    assert all((m.delay_min_lag,m.delay_max_lag,m.delay_hold_prob,m.rfi_lim) == (0,2,1.,.1) for m in motors)
+    assert all((m.delay_min_lag,m.delay_max_lag,m.delay_hold_prob,m.rfi_lim) == (0,2,1.,0.) for m in motors)
     assert cfg.actions['actions'].__class__.__name__ == 'JointPositionActionCfg'
     assert any(s.name == 'foot_stumble' for s in cfg.scene.sensors)
     assert not any(s.name == 'foot_collision_contacts' for s in cfg.scene.sensors)
+    assert not any(s.name == 'foot_height_scanners' for s in cfg.scene.sensors)
     assert cfg.events['motor_delay'].mode == cfg.events['random_pd_gains'].mode == 'reset'
     for name in ('random_link_pseudo_inertia','random_base_com','random_geom_friction'):
         assert cfg.events[name].mode == 'startup'
-    assert cfg.events['push_robots'].func.__name__ == 'set_push_velocity'
+    assert cfg.events['push_robots'].func.__name__ == 'push_by_setting_velocity'
     from pbfm.training.checkpoint import _depth_observation_contract
     contract = _depth_observation_contract(train)
     assert contract['output_shape'] == [18,36]
-    assert contract['installation_resample'] == 'startup'
+    assert contract['installation_resample'] == 'reset'
     assert contract['normalization_range_m'] == [.1,2.5]
+    assert contract['image_randomization'] is True
+    assert contract['image_noise'] == 'rp1_d435i_v93'
+    assert contract['delay_frames'] == [0, 0]
 
 
 def test_rp1_disable_dr_and_noise(rp1):
@@ -300,7 +313,7 @@ def test_rp1_impact_excludes_static_load_and_uses_com_acceleration():
     np.testing.assert_allclose(data.sensordata + model.opt.gravity, data.qacc[:3], atol=1e-10)
 
 
-def test_rp1_reward_collection_produces_all_nine_channels(rp1):
+def test_rp1_reward_collection_produces_all_eleven_channels(rp1):
     from types import SimpleNamespace as NS
     from pbfm.envs.mjlab.aux_rewards import _compute_reward
     weights=rp1[1].agent.aux_rewards_scaling
@@ -313,7 +326,7 @@ def test_rp1_reward_collection_produces_all_nine_channels(rp1):
         contact_forces=forces,contact_force_history=forces[:,:,None],feet_indices=torch.tensor([0,1]),
         torques=zero,actions=zero,last_actions=zero,dof_pos=zero,dof_vel=torch.ones_like(zero),
         dof_pos_limits=torch.tensor([[-1.,1.]]).repeat(4,1),dof_vel_limits=torch.ones(4)*10,
-        torque_limits=torch.ones(4)*100,penalised_contact_indices=[0,1],terrain_aware_auxiliary=True,
+        torque_limits=torch.ones(4)*100,penalised_contact_indices=[],terrain_aware_auxiliary=True,
         robot_weight=torch.ones(2)*100,left_ankle_dof_indices=[0,1],right_ankle_dof_indices=[2,3],
         body_rot=quat,body_vel=torch.zeros(2,2,3),base_quat=quat[:,0],
         gravity_vec=torch.tensor([0.,0.,-1.]).repeat(2,1),forward_vec=torch.tensor([1.,0.,0.]).repeat(2,1),
@@ -329,7 +342,8 @@ def test_rp1_reward_collection_produces_all_nine_channels(rp1):
     torch.testing.assert_close(aux['joint_acc_l2'],torch.full((2,),16.))
     assert aux['sound_suppression_acc_per_foot'].eq(0).all()
     assert aux['penalty_body_impact'].eq(0).all()
-    torch.testing.assert_close(reward,torch.full((2,),-4e-3-16e-6))
+    assert aux['penalty_feet_ori'].eq(0).all()
+    torch.testing.assert_close(reward,torch.full((2,),-4e-3-16*5e-7))
     sensors['foot_stumble'] = NS(data=torch.tensor([.4, .8]))
     updated_reward, aux = _compute_reward(core, pre_body_vel=torch.zeros(2,2,3))
     torch.testing.assert_close(aux['feet_stumble'], torch.tensor([.4, .8]))

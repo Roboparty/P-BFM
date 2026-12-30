@@ -1114,7 +1114,13 @@ class FBcprAuxAgent(AgentExecutionMixin):
             aux_critic_stage = self._training_stage("aux_critic")
             aux_critic = self._model._aux_critic if aux_critic_stage is None else aux_critic_stage
             Qs = aux_critic(obs, z, action)  # num_parallel x batch x (1 or n_bins)
-            aux_critic_loss = 0.5 * num_parallel * F.mse_loss(Qs, expanded_targets)
+            huber_delta = float(getattr(self.cfg.train, "aux_critic_huber_delta", 0.0))
+            if huber_delta > 0.0:
+                # 2 * huber_loss matches MSE (e^2) exactly for |e| <= delta while bounding outlier spikes.
+                td_loss = 2.0 * F.huber_loss(Qs, expanded_targets, delta=huber_delta)
+            else:
+                td_loss = F.mse_loss(Qs, expanded_targets)
+            aux_critic_loss = 0.5 * num_parallel * td_loss
 
         # optimize critic
         self.aux_critic_optimizer.zero_grad(set_to_none=True)

@@ -74,12 +74,13 @@ class FootStumbleSensor(Sensor[torch.Tensor]):
         super().update(dt)
         if dt <= 0:
             return
-        self._cost.zero_()
-        mjwarp.contact_force(self._model, self._data, self._contact_ids, True, self._forces)
-        wp.launch(_reduce_stumble, dim=max(self._data.naconmax, self._data.nworld), inputs=[
-            self._data.nacon, self._data.contact.worldid, self._data.contact.geom,
-            self._data.nefc, self._data.njmax,
-            self._foot_geoms, self._forces, self._cost], device=self._cost.device)
+        with wp.ScopedDevice(self._cost.device):
+            self._cost.zero_()
+            mjwarp.contact_force(self._model, self._data, self._contact_ids, True, self._forces)
+            wp.launch(_reduce_stumble, dim=max(self._data.naconmax, self._data.nworld), inputs=[
+                self._data.nacon, self._data.contact.worldid, self._data.contact.geom,
+                self._data.nefc, self._data.njmax,
+                self._foot_geoms, self._forces, self._cost], device=self._cost.device)
         self._history[:, 1:] = self._history[:, :-1].clone()
         self._history[:, 0] = wp.to_torch(self._cost)
 

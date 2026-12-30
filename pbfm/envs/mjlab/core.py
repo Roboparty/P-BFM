@@ -810,7 +810,11 @@ class HumanoidVerseMjlabCore:
         root_wxyz = torch.cat([root_xyzw[:, :3], xyzw_to_wxyz(root_xyzw[:, 3:7]), root_xyzw[:, 7:13]], dim=-1)
         self.robot.write_root_state_to_sim(root_wxyz, env_ids=env_ids)
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, joint_ids=self._joint_ids, env_ids=env_ids)
-        self.mjlab_env.scene.write_data_to_sim()
+        from .actuators import RP1Actuator, prefill_actuator_delay_buffers
+        if any(isinstance(a, RP1Actuator) for a in self.robot.actuators):
+            prefill_actuator_delay_buffers(self.robot, joint_pos, self._joint_ids, env_ids)
+        else:
+            self.mjlab_env.scene.write_data_to_sim()
         self.mjlab_env.sim.forward()
         sensors_invalidated = False
         if self.terrain_enabled and self.terrain_observation_mode == "raycast":
@@ -821,7 +825,7 @@ class HumanoidVerseMjlabCore:
         if self._direct_depth_runtime is not None:
             depth_sensor = self.mjlab_env.scene.sensors["g1_direct_depth"]
             randomize_installation = getattr(depth_sensor, "randomize_installation", None)
-            if randomize_installation is not None and self._direct_depth_runtime.cfg.processing_profile != "rp1_pufo":
+            if randomize_installation is not None and self._direct_depth_runtime.cfg.processing_profile not in {"rp1_pufo", "rp1_blur_mount"}:
                 randomize_installation(env_ids)
             depth_sensor.update(0.0)
             sensors_invalidated = True

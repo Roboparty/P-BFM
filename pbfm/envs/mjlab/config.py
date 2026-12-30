@@ -219,23 +219,48 @@ def _default_joint_pos(config) -> torch.Tensor:
     return torch.tensor(values, dtype=torch.float32)
 
 
-def _action_target_scale(config) -> torch.Tensor:
-    dof_names = tuple(_to_list(config.robot.dof_names))
+def _resolve_action_scale_map(config, dof_names: tp.Sequence[str]) -> dict[str, float]:
     stiffness = _to_float_dict(config.robot.control.stiffness)
     # UFO action_rescale uses the configured effort limits.  The Isaac
     # path does not apply dof_effort_limit_scale to those limits, so MJLab must
     # not do it either.
     effort_limits = [float(x) for x in _to_list(config.robot.dof_effort_limit_list)]
-    scales = []
+    raw_scale = config.robot.control.action_scale
+    rescale = bool(config.robot.control.action_rescale)
+    is_mapping = isinstance(raw_scale, dict) or (hasattr(raw_scale, "items") and not isinstance(raw_scale, (str, bytes)))
+    if is_mapping:
+        if rescale:
+            raise ValueError("action_rescale=True cannot be combined with a per-joint action_scale mapping")
+        scale_map = {str(k): float(v) for k, v in raw_scale.items()}
+        missing = [name for name in dof_names if name not in scale_map]
+        extra = [name for name in scale_map if name not in set(dof_names)]
+        if missing or extra:
+            raise ValueError(f"Per-joint action_scale must match dof_names exactly: missing={missing}, extra={extra}")
+        out: dict[str, float] = {}
+        for name in dof_names:
+            val = scale_map[name]
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"Invalid action_scale for {name}: {val}")
+            out[name] = val
+        return out
+
+    base_scale = float(raw_scale)
+    out = {}
     for i, joint_name in enumerate(dof_names):
-        kp = _match_joint_value(joint_name, stiffness)
-        scale = float(config.robot.control.action_scale)
-        if bool(config.robot.control.action_rescale):
+        scale = base_scale
+        if rescale:
+            kp = _match_joint_value(joint_name, stiffness)
             if kp <= 0.0:
                 raise ValueError(f"Cannot action_rescale joint {joint_name}: stiffness={kp}")
             scale *= effort_limits[i] / kp
-        scales.append(scale)
-    return torch.tensor(scales, dtype=torch.float32)
+        out[joint_name] = scale
+    return out
+
+
+def _action_target_scale(config) -> torch.Tensor:
+    dof_names = tuple(_to_list(config.robot.dof_names))
+    scale_map = _resolve_action_scale_map(config, dof_names)
+    return torch.tensor([scale_map[name] for name in dof_names], dtype=torch.float32)
 
 
 def make_mjlab_ufo_env_cfg(
@@ -298,7 +323,7 @@ def make_mjlab_ufo_env_cfg(
     friction = actuator_params["friction"]
 
     actuators = []
-    action_scale = {}
+    action_scale = _resolve_action_scale_map(config, dof_names)
     for i, joint_name in enumerate(dof_names):
         kp = _match_joint_value(joint_name, stiffness)
         kd = _match_joint_value(joint_name, damping)
@@ -326,13 +351,6 @@ def make_mjlab_ufo_env_cfg(
                 frictionloss=friction[i] if i < len(friction) else None,
             )
         )
-
-        scale = float(config.robot.control.action_scale)
-        if bool(config.robot.control.action_rescale):
-            if kp <= 0.0:
-                raise ValueError(f"Cannot action_rescale joint {joint_name}: stiffness={kp}")
-            scale *= bfm_effort_limits[i] / kp
-        action_scale[joint_name] = scale
 
     if len(actuators) != len(dof_names):
         raise ValueError(f"Expected one MJLab actuator per UFO dof, got {len(actuators)} for {len(dof_names)} dofs")
@@ -399,6 +417,7 @@ def make_mjlab_ufo_env_cfg(
             y_min=float(terrain_priv_cfg.y_min),
             y_max=float(terrain_priv_cfg.y_max),
             resolution=float(terrain_priv_cfg.resolution),
+            ray_start_z=float(terrain_priv_cfg.get("ray_start_z", 0.0)),
         )
         if terrain_observation_mode == "raycast":
             sensors.append(
@@ -407,7 +426,7 @@ def make_mjlab_ufo_env_cfg(
                     frame=ObjRef(type="body", name=str(config.robot.body_names[0]), entity="robot"),
                     pattern=grid_pattern,
                     ray_alignment="yaw",
-                    max_distance=float(terrain_priv_cfg.max_ray_distance),
+                    max_distance=float(terrain_priv_cfg.max_ray_distance) + float(grid_pattern.ray_start_z),
                     include_geom_groups=(0,) if terrain_mode == "training_mix" else (5,),
                     padding_ray_group=0 if terrain_mode == "training_mix" else 5,
                     reduction="none",
@@ -427,9 +446,15 @@ def make_mjlab_ufo_env_cfg(
                     primary=ContactMatch(mode="geom", pattern="(left|right)_foot.*_collision", entity="robot"),
                     fields=("force", "normal", "tangent"), reduce="maxforce", num_slots=2,
                     global_frame=True, history_length=int(config.simulator.config.sim.control_decimation))
-            sensors.extend(
-                (
-                    foot_contacts,
+            sensors.append(foot_contacts)
+            aux_scaling = (robot_training or {}).get("aux_rewards_scaling")
+            need_foot_height_scanner = (
+                True
+                if not isinstance(aux_scaling, dict)
+                else float(aux_scaling.get("feet_at_plane", 0.0)) != 0.0
+            )
+            if need_foot_height_scanner:
+                sensors.append(
                     WorldUpTerrainHeightSensorCfg(
                         name="foot_height_scanners",
                         frame=(
@@ -443,9 +468,8 @@ def make_mjlab_ufo_env_cfg(
                         max_distance=25.0,
                         include_geom_groups=terrain_ray_groups,
                         debug_vis=False,
-                    ),
+                    )
                 )
-            )
         if direct_depth_cfg is not None:
             sensors.append(
                 make_depth_camera_sensor_cfg(
@@ -501,12 +525,6 @@ def make_mjlab_ufo_env_cfg(
     }
     domain_rand = config.domain_rand
     action_class, extra_action = JointPositionActionCfg, {}
-    if rp1_motors:
-        extra_action["clip"] = {
-            name: (float(lower), float(upper))
-            for name, lower, upper in zip(dof_names, config.robot.dof_pos_lower_limit_list,
-                                           config.robot.dof_pos_upper_limit_list, strict=True)
-        }
     if bool(domain_rand.get("randomize_torque_rfi", False)) and not rp1_motors:
         from pbfm.envs.mjlab.torque_rfi import RfiJointPositionActionCfg
         action_class = RfiJointPositionActionCfg
@@ -562,7 +580,7 @@ def make_mjlab_ufo_env_cfg(
             interval_range_s=tuple(float(x) for x in _to_list(domain_rand.push_interval_s)),
             params={"velocity_range": velocity_range},
         )
-        if rp1_motors:
+        if rp1_motors and bool(domain_rand.get("push_overwrite_velocity", True)):
             from .randomization import set_push_velocity
             events["push_robots"].func = set_push_velocity
     # pseudo_inertia reconstructs body_ipos from the model defaults, so it
@@ -670,7 +688,14 @@ class HumanoidVerseMjlabConfig(BaseConfig):
     # Evaluation-only override. None preserves the frozen per-episode {0, 1}
     # training contract; deterministic same-z evaluation explicitly uses 0.
     fixed_direct_depth_delay_frames: int | None = None
-    direct_depth_profile: tp.Literal["legacy_rp1", "optical_z_maxcrop18_reset_v2", "rp1_pufo"] = "legacy_rp1"
+    direct_depth_profile: tp.Literal[
+        "legacy_rp1",
+        "optical_z_maxcrop18_reset_v2",
+        "rp1_pufo",
+        "rp1_blur_mount",
+        "rp1_crop_opt_8f",
+        "rp1_crop_opt_8f_noise",
+    ] = "legacy_rp1"
 
     def model_post_init(self, context) -> None:
         if self.fixed_direct_depth_delay_frames is not None and int(self.fixed_direct_depth_delay_frames) not in {0, 1}:

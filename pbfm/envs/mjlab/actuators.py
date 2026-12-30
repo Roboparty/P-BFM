@@ -32,8 +32,14 @@ class RP1ActuatorCfg(IdealPdActuatorCfg):
 
 class RP1Actuator(IdealPdActuator):
     def compute(self, cmd):
+        assert self.stiffness is not None and self.damping is not None and self.force_limit is not None
         self._joint_velocity = cmd.vel
-        return super().compute(cmd)
+        effort = (
+            self.stiffness * (cmd.position_target - cmd.pos)
+            + self.damping * (cmd.velocity_target - cmd.vel)
+            + cmd.effort_target
+        )
+        return self._clip_effort(effort)
 
     def _clip_effort(self, effort):
         if self.cfg.rfi_lim:
@@ -50,3 +56,43 @@ def reset_motor_delay(env, env_ids, delay_range):
     lags = torch.randint(delay_range[0], delay_range[1] + 1, (len(env_ids),), device=env.device)
     for actuator in env.scene["robot"].actuators:
         actuator.set_lags(lags, env_ids)
+
+
+def prefill_actuator_delay_buffers(
+    robot,
+    joint_pos: torch.Tensor,
+    joint_ids: torch.Tensor,
+    env_ids: torch.Tensor,
+) -> None:
+    """Install reset joint_pos as targets and prefill actuator delay history.
+
+    Avoids the step-0 zero-target torque spike caused by ``write_data_to_sim``
+    running during reset before the reset ``joint_pos`` targets are installed,
+    while preserving sampled per-episode lags and leaving non-reset environments
+    untouched.
+    """
+    if len(env_ids) == 0:
+        return
+    row_ids = env_ids.unsqueeze(-1)
+    col_ids = joint_ids.unsqueeze(0)
+    robot.data.joint_pos_target[row_ids, col_ids] = joint_pos
+    robot.data.joint_vel_target[row_ids, col_ids] = 0.0
+    robot.data.joint_effort_target[row_ids, col_ids] = 0.0
+    for actuator in robot.actuators:
+        delay_buffer = getattr(actuator, "_delay_buffer", None)
+        if delay_buffer is None:
+            continue
+        cb = delay_buffer._buffer
+        if cb._buffer is None:
+            continue
+        cmd = actuator.get_command(robot.data)
+        targets = torch.stack(
+            (
+                cmd.position_target[env_ids],
+                cmd.velocity_target[env_ids],
+                cmd.effort_target[env_ids],
+            ),
+            dim=-1,
+        )
+        cb._buffer[:, env_ids] = targets.unsqueeze(0)
+        cb._num_pushes[env_ids] = cb._max_len

@@ -1,5 +1,6 @@
 """Checkpoint loading, replay shard paths, and serialized training status."""
 
+import fcntl
 import json
 import typing as tp
 from pathlib import Path
@@ -53,13 +54,23 @@ def _depth_observation_contract(cfg: config.TrainConfig) -> dict[str, tp.Any] | 
                         image_randomization=False, installation_resample="reset",
                         position_error_m=0.01, rpy_error_deg=[2., 10., 2.],
                         installation_frame="camera_link", delay_frames=[0, 1])
-    elif profile == "rp1_pufo":
+    elif profile in {"rp1_pufo", "rp1_blur_mount"}:
         contract.update(processing_profile=profile, depth_quantity="optical_z",
                         invalid_depth_m=2.5, clipping="max", normalization_range_m=[.1, 2.5],
                         gaussian_sigma=1., image_randomization=True,
                         image_noise="roboparty_train_ed0b933", installation_resample="startup",
                         position_error_m=.02, rpy_error_deg=[3., 10., 3.],
                         installation_frame="camera_link", position_frame="parent", delay_frames=[0, 1])
+        if profile == "rp1_blur_mount":
+            contract.update(image_randomization=False, image_noise=None, delay_frames=[0, 0])
+    elif profile in {"rp1_crop_opt_8f", "rp1_crop_opt_8f_noise"}:
+        is_noisy = profile == "rp1_crop_opt_8f_noise"
+        contract.update(processing_profile=profile, depth_quantity="optical_z",
+                        invalid_depth_m=2.5, clipping="max", normalization_range_m=[.1, 2.5],
+                        gaussian_sigma=1., image_randomization=is_noisy,
+                        image_noise="rp1_d435i_v93" if is_noisy else None, installation_resample="reset",
+                        position_error_m=.01, rpy_error_deg=[2., 3., 2.],
+                        installation_frame="camera_link", position_frame="parent", delay_frames=[0, 0])
     return contract
 
 
@@ -169,9 +180,13 @@ def save_checkpoint(
         print(f"Checkpointing at local_time={local_time} global_time={global_time} optimizer_steps={optimizer_steps}")
         agent.save(str(checkpoint_dir))
     if cfg.checkpoint_buffer:
-        replay_buffer["train"].save(checkpoint_buffer_path(checkpoint_dir, cfg, rank=rank, world_size=world_size, name="train"))
-        if "prior" in replay_buffer:
-            replay_buffer["prior"].save(checkpoint_buffer_path(checkpoint_dir, cfg, rank=rank, world_size=world_size, name="prior"))
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        # Atomic shard replacement needs only one extra shard of disk space.
+        with (checkpoint_dir / ".replay-save.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            replay_buffer["train"].save(checkpoint_buffer_path(checkpoint_dir, cfg, rank=rank, world_size=world_size, name="train"))
+            if "prior" in replay_buffer:
+                replay_buffer["prior"].save(checkpoint_buffer_path(checkpoint_dir, cfg, rank=rank, world_size=world_size, name="prior"))
     if cfg.distributed_sync:
         barrier()
     if write_shared_artifacts:

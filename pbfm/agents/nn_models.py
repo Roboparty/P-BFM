@@ -9,6 +9,7 @@ import typing as tp
 
 import gymnasium
 import numpy as np
+import pydantic
 import torch
 import torch.nn.functional as F
 from torch import distributions as pyd
@@ -491,7 +492,14 @@ class DirectDepthActorArchiConfig(ActorArchiConfig):
     # Keep legacy defaults so old checkpoint configs reconstruct unchanged.
     depth_first_conv_stride: tp.Literal[1, 2] = 2
     depth_frame_feature_dim: tp.Literal[128, 256] = 128
-    depth_processing_profile: tp.Literal["legacy_rp1", "optical_z_maxcrop18_reset_v2", "rp1_pufo"] = "legacy_rp1"
+    depth_processing_profile: tp.Literal[
+        "legacy_rp1",
+        "optical_z_maxcrop18_reset_v2",
+        "rp1_pufo",
+        "rp1_blur_mount",
+        "rp1_crop_opt_8f",
+        "rp1_crop_opt_8f_noise",
+    ] = "legacy_rp1"
     estimated_velocity_enabled: bool = False
     velocity_supervision_updates_depth: bool = False
 
@@ -820,10 +828,25 @@ class Norm(nn.Module):
 class EMA(nn.Module):
     """exponential moving average"""
 
-    def __init__(self, tau=0.99, epsilon=1e-8, shape=(1,), translate=False, scale=False) -> None:
+    def __init__(
+        self,
+        tau=0.99,
+        epsilon=1e-8,
+        shape=(1,),
+        translate=False,
+        scale=False,
+        min_std: float = 0.0,
+        stat_clip: float = 0.0,
+    ) -> None:
         super().__init__()
         self.tau = tau
         self.epsilon = epsilon
+        self.min_std = float(min_std)
+        self.stat_clip = float(stat_clip)
+        if self.min_std < 0.0:
+            raise ValueError(f"EMA min_std must be non-negative, got {min_std}")
+        if self.stat_clip < 0.0:
+            raise ValueError(f"EMA stat_clip must be non-negative, got {stat_clip}")
         self.register_buffer("mean", torch.zeros(shape, dtype=torch.float32))
         self.register_buffer("mean_square", torch.zeros(shape, dtype=torch.float32))
         self.register_buffer("counter", torch.LongTensor([0]))
@@ -848,7 +871,8 @@ class EMA(nn.Module):
             raise RuntimeError("Cannot freeze EMA before observing at least one batch")
         with torch.no_grad():
             self.frozen_mean.copy_(self.M.detach())
-            self.frozen_std.copy_(torch.sqrt(self.S.detach()).clamp_min(math.sqrt(self.epsilon)))
+            floor = max(math.sqrt(self.epsilon), self.min_std)
+            self.frozen_std.copy_(torch.sqrt(self.S.detach()).clamp_min(floor))
             self.frozen.fill_(True)
             self.frozen_at_global_step.fill_(int(global_step))
 
@@ -864,12 +888,16 @@ class EMA(nn.Module):
             return torch.ones_like(self.mean)
         if self.is_frozen:
             return self.frozen_std
-        return torch.sqrt(self.S)
+        std = torch.sqrt(self.S)
+        return std.clamp_min(self.min_std) if self.min_std > 0.0 else std
 
     def forward(self, x):
         if not self.is_frozen:
-            m = x.mean()
-            sm = x.pow(2).mean()
+            x_stat = x.detach().float()
+            if self.stat_clip > 0.0:
+                x_stat = x_stat.clamp(-self.stat_clip, self.stat_clip)
+            m = x_stat.mean()
+            sm = x_stat.pow(2).mean()
             self.mean.data = self.tau * self.mean + (1 - self.tau) * m
             self.mean_square.data = self.tau * self.mean_square + (1 - self.tau) * sm
             self.counter += 1  # type: ignore
@@ -897,6 +925,17 @@ class RewardNormalizerConfig(BaseConfig):
     name: tp.Literal["RewardNormalizer"] = "RewardNormalizer"
     translate: bool = False
     scale: bool = False
+    min_std: float = 0.0
+    stat_clip: float = 0.0
+
+    @pydantic.model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        if self.min_std == 0.0:
+            data.pop("min_std", None)
+        if self.stat_clip == 0.0:
+            data.pop("stat_clip", None)
+        return data
 
     def build(self) -> nn.Module:
-        return EMA(translate=self.translate, scale=self.scale)
+        return EMA(translate=self.translate, scale=self.scale, min_std=self.min_std, stat_clip=self.stat_clip)
